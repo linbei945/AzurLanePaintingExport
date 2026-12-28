@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>碧蓝航线立绘导出器  v2.0.0</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="menubar">
+  <div class="menu-item" id="menuFile">文件</div>
+  <div class="menu-item" id="menuHelp">帮助</div>
+</div>
+<div id="main">
+  <div id="header">
+    <span class="title">碧蓝航线立绘导出器</span>
+    <span id="sourceInfo" class="subtitle">未选择素材目录</span>
+  </div>
+  <div id="paths" class="card">
+    <div class="prow">
+      <label class="plabel" style="width:64px">素材根目录:</label>
+      <input id="edRoot" class="edit" type="text" spellcheck="false" autocomplete="off"
+             placeholder="选择包含 painting、paintingface、dependencies 的 AssetBundles 文件夹">
+      <button id="btnRoot" class="btn">浏览…</button>
+    </div>
+    <div class="prow">
+      <label class="plabel" style="width:52px">导出目录:</label>
+      <input id="edOut" class="edit" type="text" spellcheck="false" autocomplete="off"
+             placeholder="选择或输入导出位置">
+      <button id="btnOut" class="btn">浏览…</button>
+      <button id="btnOpen" class="btn">打开目录</button>
+    </div>
+  </div>
+  <div id="splitter">
+    <div id="leftCard" class="card">
+      <div class="srow">
+        <div class="search-wrap">
+          <input id="edSearch" class="edit" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="搜索立绘名称，例如 hailunna / 2b / _rw">
+          <button id="btnClear" class="search-clear" title="清空搜索内容" tabindex="-1">×</button>
+        </div>
+        <div id="cbFilter" class="combo" tabindex="0" style="width:108px"></div>
+      </div>
+      <div class="brow">
+        <button id="btnAll" class="btn compact">全选</button>
+        <button id="btnNone" class="btn compact">全不选</button>
+        <button id="btnInv" class="btn compact">反选</button>
+        <button id="btnOnlyChecked" class="btn compact" title="只看已经勾选的立绘，再点一次恢复全部">已勾选</button>
+        <button id="btnShowHx" class="btn compact"
+                title="显示文件名带 _hx / _buildhx / _shophx 的和谐皮肤（默认隐藏）">显示和谐版本</button>
+        <span id="lblCount" class="subtitle">已选 0/0 项</span>
+      </div>
+      <div class="table">
+        <div class="thead">
+          <div class="th col0">立绘名称</div>
+          <div class="th col1">差分</div>
+        </div>
+        <div id="tbody" class="tbody"></div>
+      </div>
+      <div id="options">
+        <div class="section">导出选项</div>
+        <div class="orow1">
+          <span class="olabel" style="width:36px">分辨率</span>
+          <div id="cbScale" class="combo" tabindex="0" style="width:130px"></div>
+          <span class="gap16"></span>
+          <span class="olabel" style="width:53px">PNG 压缩</span>
+          <div id="spLevel" class="spin" style="width:56px"></div>
+          <span class="gap16"></span>
+          <span class="olabel" style="width:24px">并行</span>
+          <div id="spWorkers" class="spin" style="width:56px"></div>
+        </div>
+        <div class="orow2">
+          <span class="chk" id="chkWrapParts"><span class="cbx"></span>同时导出各部件</span>
+          <span class="chk" id="chkWrapCrop"><span class="cbx"></span>裁剪透明边</span>
+          <span class="chk" id="chkWrapSkip"><span class="cbx"></span>跳过已存在的文件</span>
+          <span class="chk" id="chkWrapOverlay" title="不勾选：跳过 _buildhx / _shophx 这类和谐遮挡层（推荐）。&#10;勾选：把遮挡贴纸一起合成为成品图。"><span class="cbx"></span>导出和谐版本</span>
+        </div>
+      </div>
+    </div>
+    <div id="splitHandle"></div>
+    <div id="rightCard" class="card">
+      <div class="phead">
+        <span class="ph-label">预览</span>
+        <button id="btnZoomOut" class="btn zbtn" title="缩小" style="width:46px">−</button>
+        <button id="btnZoomIn" class="btn zbtn" title="放大" style="width:46px">+</button>
+        <button id="btnZoom11" class="btn zbtn" title="按像素 1:1 显示" style="width:46px">1:1</button>
+        <button id="btnFit" class="btn zbtn" title="缩放以适应窗口" style="width:54px">适应</button>
+        <span id="lblZoom" class="subtitle">100%</span>
+        <span id="lblPreviewInfo" class="subtitle"></span>
+      </div>
+      <div id="preview" class="preview" title="滚轮缩放 · 按住左键拖动平移 · 双击切换 1:1 / 适应窗口">
+        <div id="previewContent" class="hidden">
+          <img id="imgBase" alt="" draggable="false">
+          <img id="imgFace" alt="" draggable="false">
+        </div>
+        <div id="previewPlaceholder" class="placeholder">选择左侧立绘查看合成预览</div>
+      </div>
+      <div id="faceBox" class="facebox hidden">
+        <div class="fhead">
+          <span class="section">差分表情</span>
+          <span id="lblFaceHint" class="subtitle fhint">勾选要导出的表情，单击可预览</span>
+          <span class="spacer"></span>
+          <button id="btnFacesAll" class="btn compact" title="勾选该立绘的全部表情">全选</button>
+          <button id="btnFacesNone" class="btn compact" title="一个表情都不导出">全不选</button>
+          <button id="btnFacesApply" class="btn compact" title="把当前勾选的表情套用到全部立绘">应用到全部</button>
+        </div>
+        <div id="faceList" class="facelist"></div>
+        <div class="offrow">
+          <span class="olabel">横向偏移</span>
+          <div id="spOffX" class="spin small" title="正数向右移动，可直接输入数值"></div>
+          <span class="gap14"></span>
+          <span class="olabel">纵向偏移</span>
+          <div id="spOffY" class="spin small" title="正数向上移动，可直接输入数值"></div>
+          <span class="gap12"></span>
+          <button id="btnOffReset" class="btn compact" title="把当前立绘的偏移恢复为 0,0">恢复默认</button>
+        </div>
+      </div>
+      <div id="lblDetail" class="subtitle detail">—</div>
+    </div>
+  </div>
+  <div id="footer">
+    <input id="lblLog" class="log" type="text" readonly placeholder="就绪" tabindex="-1">
+    <div class="progress">
+      <div id="progressChunk" class="chunk"></div>
+      <span id="progressText">0%</span>
+    </div>
+    <button id="btnStop" class="btn danger" disabled>停止</button>
+    <button id="btnStart" class="btn primary">开始导出</button>
+  </div>
+</div>
+<div id="layers"></div>
+<script src="app.js"></script>
+</body>
+</html>

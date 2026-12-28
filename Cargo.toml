@@ -1,0 +1,16 @@
+[workspace]
+members = ["crates/alpe-core", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+
+# NOTE: panic stays unwind (the default) so a malformed bundle can never take
+# the whole app down: worker threads wrap parsing/export in catch_unwind.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

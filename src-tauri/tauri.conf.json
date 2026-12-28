@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AzurLanePaintingExport",
+  "version": "2.0.0",
+  "identifier": "com.azurlanetools.paintingexporter",
+  "build": {
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "碧蓝航线立绘导出器  v2.0.0",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 1000,
+        "minHeight": 700,
+        "resizable": true,
+        "center": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "碧蓝航线立绘导出器",
+    "longDescription": "一键导出碧蓝航线立绘与差分表情（Rust / Tauri 重构版）",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese"]
+      },
+      "wix": {
+        "language": "zh-CN"
+      }
+    }
+  }
+}

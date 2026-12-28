@@ -1,8 +1,8 @@
 # 碧蓝航线立绘导出器（三合一）
 
-把原本需要 **AssetStudioMod → AzurLanePaintingExtract → AzurLanePaintingAnalysis-Kt** 三个软件、五六步手工操作的流程，合并成一个可以直接运行的 Windows 程序。
+把原本需要 **AssetStudioMod → AzurLanePaintingExtract → AzurLanePaintingAnalysis-Kt** 三个软件、五六步手工操作的流程，合并成一个程序。
 
-程序直接读取游戏的 `AssetBundles`，自动完成：
+程序读取游戏的 `AssetBundles`，自动完成：
 
 1. 解析 AssetBundle（相当于 AssetStudioMod 里筛选 Mesh / Texture2D 并导出）；
 2. 用网格把贴图还原成图片（相当于 AzurLanePaintingExtract）；
@@ -21,7 +21,7 @@
 - **预览可缩放**：滚轮缩放、拖动平移、`1:1` / `适应窗口`。
 - **断点续跑**：按“本次应产出的文件”逐个判断，缺哪个补哪个，已存在的文件不覆盖。
 - **两种输出尺寸**：默认按游戏布局（`2b` = 4299×3779，人物层 1:1）；需要素材原生像素时切到「原始纹理」（`2b` = 2048×1800）。
-- **绿色免安装**：打包版自带 Python / Qt / VC 运行库，解压双击即用。
+- **绿色免安装**：解压双击即用。
 
 ## 快速开始（使用打包版）
 
@@ -53,24 +53,6 @@
 
 > `painting\` 里有极少数文件名既不带 `_tex` 也不是立绘 prefab（`mat`、`mat_v1f1`、`haifeng_3_n_rw`、`dafeng_6_shophx`，全量 4466 个里占 4 个），程序会跳过并在日志里提示。
 
-## 从源码运行
-
-需要 64 位 Python 3.11+（Windows 10/11）。
-
-```bat
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python 源码\main.py
-```
-
-也可以双击 `源码\run.bat`（会调用系统里的 `python`）。
-
-跑一遍自检（不需要游戏素材，验证布局合成 / 表情合成 / 导出调度）：
-
-```bat
-python 源码\selftest.py
-```
 
 ## 使用说明
 
@@ -195,38 +177,6 @@ AzurLanePaintingExport.exe --cli ^
 
 差分文件匹配规则与 ALPA 一致：立绘名按 `_` 切分最多 3 段，取前两段并去掉 `_n`，作为 `paintingface/<名字>`。例如 `aogusite_4_n → paintingface/aogusite_4`。
 
-## 项目结构
-
-```
-├─ AzurLanePaintingExport.exe   打包版主程序
-├─ _internal/                   打包版运行时（Python / Qt / 依赖）
-├─ 使用说明.txt                  给最终用户看的简版说明
-├─ 源码/
-│  ├─ main.py          GUI、预览、导出调度、命令行入口
-│  ├─ core.py          AssetBundle 解析 / 网格还原 / 布局合成
-│  ├─ worker.py        多进程任务入口（导出、预览）
-│  ├─ selftest.py      离线自检（不需要游戏素材）
-│  ├─ build.ps1        PyInstaller 打包脚本
-│  ├─ make_icon.py     生成程序图标（打包前会用到，产物在 assets/）
-│  └─ run.bat          从源码启动
-├─ docs/               README 截图
-├─ requirements.txt
-└─ LICENSE
-```
-
-## 构建打包版
-
-```powershell
-pip install -r requirements.txt pyinstaller
-cd 源码
-.\build.ps1
-```
-
-如果提示「在此系统上禁止运行脚本」（PowerShell 执行策略为 Restricted），改用
-`powershell -ExecutionPolicy Bypass -File .\build.ps1`，或在「设置 → 系统 → 开发者选项」里放开脚本执行。
-
-生成结果在 `源码\dist\AzurLanePaintingExport\`（exe + `_internal`），把这两项一起拷到发布目录即可。
-需要 Windows 64 位与 Python 3.11+；`build.ps1` 会在缺少 `assets\app.ico` 时自动调用 `make_icon.py` 生成图标。
 
 ## 常见问题
 
@@ -271,6 +221,11 @@ PyInstaller 打包的未签名 exe 常见误报，源码完全公开，可自行
 
 ## 更新记录
 
+- **v2.0.0**：
+  - Rust / Tauri 2 重构版，界面、功能与导出结果延续原版，v2.0.0 覆盖 Python版 v1.13.0 的全部功能。AI真好用 😎
+  - Python v1.13.0 旧版完整保留在 [`archive/python-v1.13.0`](https://github.com/linbei945/AzurLanePaintingExport/tree/archive/python-v1.13.0)。
+  - Rust 源码构建：`cargo run -p alpe` / `cargo build --release -p alpe`（需要 Rust 1.75+ 与 Tauri 2 平台依赖）。
+  - 修复部分差分表情错位问题
 - **v1.13.0**：
   - 列表工具条新增 **「显示和谐版本 / 隐藏和谐版本」** 按钮。启动时始终是隐藏状态。
   - 导出选项新增 **「导出和谐版本」**（默认关闭）：不勾时跳过图层名或贴图名以 `_buildhx` / `_shophx`
