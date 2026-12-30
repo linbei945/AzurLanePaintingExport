@@ -224,7 +224,6 @@ PyInstaller 打包的未签名 exe 常见误报，源码完全公开，可自行
 - **v2.0.1**：
   - 改进网格几何还原：逐三角形重心插值光栅化，校验 `mRawSpriteSize`（占位尺寸或长宽比不符时回退到包围盒拟合），支持 `MeshImage.delta_offset`，图层并行渲染。
   - 修正差分表情错位与层级叠放（位于表情之后的前景部件正确盖住表情）。
-  - 预览防抖由 180ms 缩短至 100ms。
 - **v2.0.0**：
   - Rust / Tauri 2 重构版，界面、功能与导出结果延续原版，v2.0.0 覆盖 Python版 v1.13.0 的全部功能。AI真好用 😎
   - Python v1.13.0 旧版完整保留在 [`archive/python-v1.13.0`](https://github.com/linbei945/AzurLanePaintingExport/tree/archive/python-v1.13.0)。
