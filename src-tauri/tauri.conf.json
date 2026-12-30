@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AzurLanePaintingExport",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "identifier": "com.azurlanetools.paintingexporter",
   "build": {
     "frontendDist": "../src"
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "碧蓝航线立绘导出器  v2.0.0",
+        "title": "碧蓝航线立绘导出器  v2.0.1",
         "width": 1320,
         "height": 860,
         "minWidth": 1000,

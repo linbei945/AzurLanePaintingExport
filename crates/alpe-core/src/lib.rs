@@ -23,5 +23,5 @@ pub use geometry::{
 pub use image::RgbaImage;
 
 pub const APP_NAME: &str = "碧蓝航线立绘导出器";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.0.1";
 pub const FACE_RULE_VERSION: u32 = 2;

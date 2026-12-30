@@ -1,6 +1,6 @@
 //! Vectors, RectTransform walking, output frame fitting and face-slot placement.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub const CANVAS_SNAP: i32 = 2;
 pub const ASPECT_TOLERANCE: f64 = 0.10;
@@ -88,12 +88,12 @@ pub struct TransformData {
 #[derive(Debug)]
 pub struct ExtTransform {
     pub data: TransformData,
-    pub parent: Option<Rc<ExtTransform>>,
+    pub parent: Option<Arc<ExtTransform>>,
 }
 
 impl ExtTransform {
-    pub fn new(data: TransformData, parent: Option<Rc<ExtTransform>>) -> Rc<Self> {
-        Rc::new(Self { data, parent })
+    pub fn new(data: TransformData, parent: Option<Arc<ExtTransform>>) -> Arc<Self> {
+        Arc::new(Self { data, parent })
     }
 
     pub fn is_rect(&self) -> bool {
@@ -196,7 +196,13 @@ pub struct Part {
     /// Sprite name (the "part name" used for parts/ export and overlay checks).
     pub name: String,
     pub raw_size: V2,
-    pub transform: Rc<ExtTransform>,
+    /// `mRawSpriteSize` came from the prefab (false: fell back to texture size).
+    pub raw_declared: bool,
+    /// Texture size, the fallback basis when the declared raw size is unusable.
+    pub tex_size: V2,
+    /// `MeshImage.delta_offset_x/y`: mesh vertex offset in raw pixel space.
+    pub delta: V2,
+    pub transform: Arc<ExtTransform>,
     pub paste: V2,
     pub size: V2,
     /// Resolved sprite object (sf index, path id) and optional mesh.
@@ -211,7 +217,7 @@ impl Part {
         go_name: String,
         name: String,
         raw_size: V2,
-        transform: Rc<ExtTransform>,
+        transform: Arc<ExtTransform>,
         sprite: Option<PPtr>,
         mesh: Option<PPtr>,
         texture: Option<PPtr>,
@@ -222,6 +228,9 @@ impl Part {
             go_name,
             name,
             raw_size,
+            raw_declared: true,
+            tex_size: raw_size,
+            delta: V2::default(),
             transform,
             paste,
             size,
@@ -230,19 +239,24 @@ impl Part {
             texture,
         }
     }
+
+    /// Declared raw size is plausible (rejects placeholder values like (4,4)).
+    pub fn raw_usable(&self) -> bool {
+        self.raw_size.x > 8.0 && self.raw_size.y > 8.0
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct FaceSlot {
     pub go_name: String,
     pub name: String,
-    pub transform: Rc<ExtTransform>,
+    pub transform: Arc<ExtTransform>,
     pub paste: V2,
     pub size: V2,
 }
 
 impl FaceSlot {
-    pub fn new(go_name: String, transform: Rc<ExtTransform>) -> Self {
+    pub fn new(go_name: String, transform: Arc<ExtTransform>) -> Self {
         let paste = transform.origin().rounded();
         let size = transform.size();
         Self {

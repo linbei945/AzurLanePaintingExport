@@ -518,20 +518,25 @@ impl BundleEnv {
             .to_string()
     }
 
-    fn compute_raw_size(&self, mono: &Value, sf_idx: usize, sprite: &Value) -> V2 {
-        if let Some(raw) = mono.get("mRawSpriteSize") {
-            if let Some((x, y)) = raw.vec2() {
-                return V2::new(x, y);
-            }
-        }
-        if let Some((tsf, tpid)) = self.sprite_texture(sf_idx, sprite) {
-            if let Ok(tex) = self.read_object(tsf, tpid) {
+    /// Returns `(raw, declared, texture_size)`.
+    fn compute_raw_size(&self, mono: &Value, sf_idx: usize, sprite: &Value) -> (V2, bool, V2) {
+        let tex_size = self
+            .sprite_texture(sf_idx, sprite)
+            .and_then(|(tsf, tpid)| self.read_object(tsf, tpid).ok())
+            .map(|tex| {
                 let w = tex.get("m_Width").and_then(|v| v.as_f64()).unwrap_or(1.0);
                 let h = tex.get("m_Height").and_then(|v| v.as_f64()).unwrap_or(1.0);
-                return V2::new(w, h);
+                V2::new(w, h)
+            })
+            .unwrap_or(V2::new(1.0, 1.0));
+        if let Some(raw) = mono.get("mRawSpriteSize") {
+            if let Some((x, y)) = raw.vec2() {
+                if x > 0.0 && y > 0.0 {
+                    return (V2::new(x, y), true, tex_size);
+                }
             }
         }
-        V2::new(1.0, 1.0)
+        (tex_size, false, tex_size)
     }
 }
 
@@ -599,7 +604,7 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    fn walk(&mut self, sf_idx: usize, path_id: i64, parent: Option<std::rc::Rc<ExtTransform>>, depth: u32) {
+    fn walk(&mut self, sf_idx: usize, path_id: i64, parent: Option<std::sync::Arc<ExtTransform>>, depth: u32) {
         if depth > 256 {
             return;
         }
@@ -640,11 +645,19 @@ impl<'a> Walker<'a> {
                                     } else {
                                         None
                                     };
-                                    let raw = self
+                                    let (raw, raw_declared, tex_size) = self
                                         .env
                                         .compute_raw_size(&mono, go_ptr.0, &sprite_val);
                                     let tex = self.env.sprite_texture(ssf, &sprite_val);
-                                    self.parts.push(Part::new(
+                                    let delta = V2::new(
+                                        mono.get("delta_offset_x")
+                                            .and_then(|v| v.as_f64())
+                                            .unwrap_or(0.0),
+                                        mono.get("delta_offset_y")
+                                            .and_then(|v| v.as_f64())
+                                            .unwrap_or(0.0),
+                                    );
+                                    let mut part = Part::new(
                                         go_name.clone(),
                                         name,
                                         raw,
@@ -652,7 +665,11 @@ impl<'a> Walker<'a> {
                                         sprite_res,
                                         mesh_res,
                                         tex,
-                                    ));
+                                    );
+                                    part.raw_declared = raw_declared;
+                                    part.tex_size = tex_size;
+                                    part.delta = delta;
+                                    self.parts.push(part);
                                 }
                             }
                         }
@@ -709,19 +726,26 @@ pub fn analyze(env: &BundleEnv, bundle_name: &str) -> Result<Analysis> {
         bail!("没有找到可还原的立绘部件");
     }
 
-    // native canvas: coordinate space shared by the painting meshes
-    let root_part = walker.parts.iter().find(|p| p.go_name == root_name);
+    // native canvas: coordinate space shared by the painting meshes.
+    // Skip placeholder raw sizes so a (4,4) root layer cannot shrink the canvas.
+    let root_part = walker
+        .parts
+        .iter()
+        .find(|p| p.go_name == root_name && p.raw_usable());
+    let largest = |skip_unusable: bool| {
+        walker
+            .parts
+            .iter()
+            .filter(|p| !skip_unusable || p.raw_usable())
+            .max_by(|a, b| {
+                let aa = a.raw_size.x * a.raw_size.y;
+                let bb = b.raw_size.x * b.raw_size.y;
+                aa.partial_cmp(&bb).unwrap_or(std::cmp::Ordering::Equal)
+            })
+    };
     let primary = root_part
-        .or_else(|| {
-            walker
-                .parts
-                .iter()
-                .max_by(|a, b| {
-                    let aa = a.raw_size.x * a.raw_size.y;
-                    let bb = b.raw_size.x * b.raw_size.y;
-                    aa.partial_cmp(&bb).unwrap_or(std::cmp::Ordering::Equal)
-                })
-        })
+        .or_else(|| largest(true))
+        .or_else(|| largest(false))
         .unwrap();
     let canvas = (
         py_round(primary.raw_size.x) as i32,

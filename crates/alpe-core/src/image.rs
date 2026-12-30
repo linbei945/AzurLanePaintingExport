@@ -1,6 +1,8 @@
 //! RGBA image buffer with Pillow-compatible alpha compositing, Lanczos resize,
 //! crop and alpha bounding box.
 
+use rayon::prelude::*;
+
 /// Tightly packed RGBA8 image, rows top to bottom (the orientation used by PIL).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
@@ -168,33 +170,42 @@ impl RgbaImage {
         let copy_w = (dx1 - dx0) as usize;
         let copy_h = (dy1 - dy0) as usize;
         let src_w = src.width as usize;
-        for row in 0..copy_h {
-            let sy = (sy0 as usize) + row;
-            let dy = (dy0 as usize) + row;
-            let sbase = (sy * src_w + sx0 as usize) * 4;
-            let dbase = (dy * self.width as usize + dx0 as usize) * 4;
-            for col in 0..copy_w {
-                let so = sbase + col * 4;
-                let dof = dbase + col * 4;
-                let sa = src.data[so + 3] as u32;
-                if sa == 0 {
-                    continue;
+        let dst_w = self.width as usize;
+        let src_row = src_w * 4;
+        let sx = sx0 as usize;
+        let dx_byte = dx0 as usize * 4;
+        let copy_w4 = copy_w * 4;
+        self.data
+            .par_chunks_mut(dst_w * 4)
+            .enumerate()
+            .skip(dy0 as usize)
+            .take(copy_h)
+            .for_each(|(dy, drow)| {
+                let sy = sy0 as usize + (dy - dy0 as usize);
+                let sbase = sy * src_row + sx * 4;
+                let srow = &src.data[sbase..sbase + copy_w4];
+                for col in 0..copy_w {
+                    let so = col * 4;
+                    let dof = dx_byte + so;
+                    let sa = srow[so + 3] as u32;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let da = drow[dof + 3] as u32;
+                    let blend = da * (255 - sa);
+                    let outa255 = sa * 255 + blend;
+                    let coef1 = sa * 255 * 255 * (1 << 7) / outa255;
+                    let coef2 = 255 * (1 << 7) - coef1;
+                    for c in 0..3 {
+                        let sc = srow[so + c] as u32;
+                        let dc = drow[dof + c] as u32;
+                        let tmp = sc * coef1 + dc * coef2;
+                        let v = (shift_for_div255(tmp + (0x80 << 7)) >> 7) as u8;
+                        drow[dof + c] = v;
+                    }
+                    drow[dof + 3] = shift_for_div255(outa255 + 0x80) as u8;
                 }
-                let da = self.data[dof + 3] as u32;
-                let blend = da * (255 - sa);
-                let outa255 = sa * 255 + blend;
-                let coef1 = sa * 255 * 255 * (1 << 7) / outa255;
-                let coef2 = 255 * (1 << 7) - coef1;
-                for c in 0..3 {
-                    let sc = src.data[so + c] as u32;
-                    let dc = self.data[dof + c] as u32;
-                    let tmp = sc * coef1 + dc * coef2;
-                    let v = (shift_for_div255(tmp + (0x80 << 7)) >> 7) as u8;
-                    self.data[dof + c] = v;
-                }
-                self.data[dof + 3] = shift_for_div255(outa255 + 0x80) as u8;
-            }
-        }
+            });
     }
 
     /// Resize with the Lanczos-3 kernel, replicating Pillow's `resize(..., LANCZOS)`
@@ -209,35 +220,38 @@ impl RgbaImage {
         }
         // Pillow: `self.convert("RGBa")` (rgba2rgbA in Convert.c).
         let mut pre = self.clone();
-        for px in pre.data.chunks_exact_mut(4) {
+        pre.data.par_chunks_exact_mut(4).for_each(|px| {
             let a = px[3] as u32;
             for c in 0..3 {
                 let tmp = px[c] as u32 * a + 128;
                 px[c] = (((tmp >> 8) + tmp) >> 8) as u8;
             }
-        }
+        });
         // Horizontal pass (into an 8-bit intermediate, as Pillow does).
         let temp = if new_w != pre.width {
             let coeffs = Coeffs::new(pre.width as usize, new_w as usize);
             let mut tmp = RgbaImage::new(new_w, pre.height);
             let in_w = pre.width as usize;
             let out_w = new_w as usize;
-            for y in 0..pre.height as usize {
-                let row = &pre.data[y * in_w * 4..(y + 1) * in_w * 4];
-                for (xx, cf) in coeffs.items.iter().enumerate() {
-                    let mut acc = [1i32 << 21; 4];
-                    for (k, &w) in cf.weights.iter().enumerate() {
-                        let px = (cf.xmin + k) * 4;
+            tmp.data
+                .par_chunks_mut(out_w * 4)
+                .enumerate()
+                .for_each(|(y, out_row)| {
+                    let row = &pre.data[y * in_w * 4..(y + 1) * in_w * 4];
+                    for (xx, cf) in coeffs.items.iter().enumerate() {
+                        let mut acc = [1i32 << 21; 4];
+                        for (k, &w) in cf.weights.iter().enumerate() {
+                            let px = (cf.xmin + k) * 4;
+                            for c in 0..4 {
+                                acc[c] += row[px + c] as i32 * w;
+                            }
+                        }
+                        let o = xx * 4;
                         for c in 0..4 {
-                            acc[c] += row[px + c] as i32 * w;
+                            out_row[o + c] = clip8(acc[c]);
                         }
                     }
-                    let o = (y * out_w + xx) * 4;
-                    for c in 0..4 {
-                        tmp.data[o + c] = clip8(acc[c]);
-                    }
-                }
-            }
+                });
             tmp
         } else {
             pre.clone()
@@ -249,26 +263,30 @@ impl RgbaImage {
             let coeffs = Coeffs::new(pre.height as usize, new_h as usize);
             let mut out = RgbaImage::new(new_w, new_h);
             let w = new_w as usize;
-            for (yy, cf) in coeffs.items.iter().enumerate() {
-                for xx in 0..w {
-                    let mut acc = [1i32 << 21; 4];
-                    for (k, &wt) in cf.weights.iter().enumerate() {
-                        let sy = cf.xmin + k;
-                        let o = (sy * w + xx) * 4;
+            out.data
+                .par_chunks_mut(w * 4)
+                .enumerate()
+                .for_each(|(yy, out_row)| {
+                    let cf = &coeffs.items[yy];
+                    for xx in 0..w {
+                        let mut acc = [1i32 << 21; 4];
+                        for (k, &wt) in cf.weights.iter().enumerate() {
+                            let sy = cf.xmin + k;
+                            let o = (sy * w + xx) * 4;
+                            for c in 0..4 {
+                                acc[c] += temp.data[o + c] as i32 * wt;
+                            }
+                        }
+                        let o = xx * 4;
                         for c in 0..4 {
-                            acc[c] += temp.data[o + c] as i32 * wt;
+                            out_row[o + c] = clip8(acc[c]);
                         }
                     }
-                    let o = (yy * w + xx) * 4;
-                    for c in 0..4 {
-                        out.data[o + c] = clip8(acc[c]);
-                    }
-                }
-            }
+                });
             out
         };
         // Pillow: `im.convert("RGBA")` (rgbA2rgba in Convert.c).
-        for px in out.data.chunks_exact_mut(4) {
+        out.data.par_chunks_exact_mut(4).for_each(|px| {
             let a = px[3] as u32;
             if a != 0 && a != 255 {
                 for c in 0..3 {
@@ -276,7 +294,7 @@ impl RgbaImage {
                     px[c] = v.min(255) as u8;
                 }
             }
-        }
+        });
         out
     }
 }

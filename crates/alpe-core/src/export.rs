@@ -3,24 +3,24 @@
 use crate::bundle::{drop_overlays, BundleEnv};
 use crate::faces::{load_faces, slot_of};
 use crate::geometry::{
-    face_layout, fit, layer_size, py_round, py_round_i, Analysis, Fit, Part, ASPECT_TOLERANCE,
-    CANVAS_SNAP,
+    face_layout, fit, layer_size, py_round, py_round_i, Analysis, Fit, Part, V2, ASPECT_TOLERANCE,
 };
 use crate::image::RgbaImage;
-use crate::mesh::decode_mesh_value;
+use crate::mesh::{decode_mesh_value, MeshData};
 use crate::pngio;
 use crate::source::{safe_name, Source};
 use anyhow::{anyhow, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Per-painting texture / rebuilt-layer caches.
 #[derive(Default)]
 pub struct ImageStore {
-    textures: HashMap<(usize, i64), Option<Rc<RgbaImage>>>,
-    rebuilt: HashMap<usize, Option<(Rc<RgbaImage>, bool)>>,
+    textures: HashMap<(usize, i64), Option<Arc<RgbaImage>>>,
+    rebuilt: HashMap<usize, Option<(Arc<RgbaImage>, bool)>>,
+    meshes: HashMap<usize, Option<MeshData>>,
 }
 
 impl ImageStore {
@@ -44,11 +44,11 @@ fn get_texture(
     env: &BundleEnv,
     ptr: (usize, i64),
     store: &mut ImageStore,
-) -> Option<Rc<RgbaImage>> {
+) -> Option<Arc<RgbaImage>> {
     if let Some(v) = store.textures.get(&ptr) {
         return v.clone();
     }
-    let img = crate::faces::texture_from_ptr(env, ptr).map(Rc::new);
+    let img = crate::faces::texture_from_ptr(env, ptr).map(Arc::new);
     store.textures.insert(ptr, img.clone());
     img
 }
@@ -59,7 +59,7 @@ pub fn rebuild_part(
     analysis: &Analysis,
     idx: usize,
     store: &mut ImageStore,
-) -> Option<Rc<RgbaImage>> {
+) -> Option<Arc<RgbaImage>> {
     rebuild_part_info(env, analysis, idx, store).map(|(img, _)| img)
 }
 
@@ -69,15 +69,15 @@ pub fn rebuild_part_info(
     analysis: &Analysis,
     idx: usize,
     store: &mut ImageStore,
-) -> Option<(Rc<RgbaImage>, bool)> {
+) -> Option<(Arc<RgbaImage>, bool)> {
     if let Some(cached) = store.rebuilt.get(&idx) {
         return cached.clone();
     }
     let part = &analysis.parts[idx];
     let tex = part_texture_ptr(env, part).and_then(|p| get_texture(env, p, store));
-    let result: Option<(Rc<RgbaImage>, bool)> = match (part.mesh, tex.as_ref()) {
-        (Some(mesh_ptr), Some(tex_img)) => match rebuild_from_mesh(env, mesh_ptr, tex_img) {
-            Some(img) => Some((Rc::new(img), true)),
+    let result: Option<(Arc<RgbaImage>, bool)> = match (part.mesh, tex.as_ref()) {
+        (Some(mesh_ptr), Some(tex_img)) => match rebuild_from_mesh(env, part, mesh_ptr, tex_img) {
+            Some(img) => Some((Arc::new(img), true)),
             None => Some((tex.clone().unwrap(), false)),
         },
         _ => tex.map(|t| (t, false)),
@@ -86,73 +86,150 @@ pub fn rebuild_part_info(
     result
 }
 
-fn rebuild_from_mesh(
-    env: &BundleEnv,
-    mesh_ptr: (usize, i64),
-    tex: &RgbaImage,
-) -> Option<RgbaImage> {
+fn decode_mesh(env: &BundleEnv, mesh_ptr: (usize, i64)) -> Option<MeshData> {
     let val = env.read_pptr_resolved(mesh_ptr).ok()?;
     let lsf = env.sfs.get(mesh_ptr.0)?;
     let version = (lsf.unity_version.major, lsf.unity_version.minor);
-    let mesh = decode_mesh_value(env, mesh_ptr.0, &val, version).ok()?;
-    let verts = &mesh.vertices;
-    let uvs = &mesh.uvs;
-    if verts.is_empty() || uvs.is_empty() || verts.len() != uvs.len() {
-        return None;
-    }
-    if mesh.triangles.is_empty() {
-        return None;
-    }
-    let max_x = py_trunc(max_coord(verts.iter().map(|v| v[0]))) + 1;
-    let max_y = py_trunc(max_coord(verts.iter().map(|v| v[1]))) + 1;
-    let (width, height) = (max_x, max_y);
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    let width = width as u32;
-    let height = height as u32;
-    let tw = tex.width as f64;
-    let th = tex.height as f64;
+    decode_mesh_value(env, mesh_ptr.0, &val, version).ok()
+}
 
-    let mut out = RgbaImage::new(width, height);
-    for tri in &mesh.triangles {
-        let (a, b, c) = (tri[0], tri[1], tri[2]);
-        if a >= verts.len() || b >= verts.len() || c >= verts.len() {
-            continue;
-        }
-        if a >= uvs.len() || b >= uvs.len() || c >= uvs.len() {
-            continue;
-        }
-        let vx = [verts[a], verts[b], verts[c]];
-        let uv = [uvs[a], uvs[b], uvs[c]];
-        let x0 = py_trunc(vx.iter().map(|v| v[0]).fold(f64::INFINITY, f64::min));
-        let x1 = py_trunc(vx.iter().map(|v| v[0]).fold(f64::NEG_INFINITY, f64::max));
-        let y0 = py_trunc(vx.iter().map(|v| v[1]).fold(f64::INFINITY, f64::min));
-        let y1 = py_trunc(vx.iter().map(|v| v[1]).fold(f64::NEG_INFINITY, f64::max));
-        if x1 <= x0 || y1 <= y0 {
-            continue;
-        }
-        let dw = (x1 - x0) as u32;
-        let dh = (y1 - y0) as u32;
-        let u0 = uv.iter().map(|u| u[0]).fold(f64::INFINITY, f64::min);
-        let u1 = uv.iter().map(|u| u[0]).fold(f64::NEG_INFINITY, f64::max);
-        let v0 = uv.iter().map(|u| u[1]).fold(f64::INFINITY, f64::min);
-        let v1 = uv.iter().map(|u| u[1]).fold(f64::NEG_INFINITY, f64::max);
-        let sx0 = py_round_i(u0 * tw).clamp(0, tex.width as i64);
-        let sx1 = py_round_i(u1 * tw).clamp(0, tex.width as i64);
-        let sy0 = py_round_i((1.0 - v1) * th).clamp(0, tex.height as i64);
-        let sy1 = py_round_i((1.0 - v0) * th).clamp(0, tex.height as i64);
-        if sx1 <= sx0 || sy1 <= sy0 {
-            continue;
-        }
-        let mut crop = tex.crop(sx0, sy0, sx1, sy1);
-        if crop.width != dw || crop.height != dh {
-            crop = crop.resize_lanczos(dw, dh);
-        }
-        // mesh coordinates are y-up, images are y-down
-        out.blend(&crop, x0, height as i64 - 1 - y1);
+fn mesh_of(env: &BundleEnv, part: &Part, idx: usize, store: &mut ImageStore) -> Option<MeshData> {
+    if let Some(v) = store.meshes.get(&idx) {
+        return v.clone();
     }
-    Some(out)
+    let mesh = part.mesh.and_then(|p| decode_mesh(env, p));
+    store.meshes.insert(idx, mesh.clone());
+    mesh
+}
+
+/// Premultiplied-alpha bilinear sample (uv space, v up).
+fn sample_tex(tex: &RgbaImage, u: f64, v: f64) -> [u8; 4] {
+    let (w, h) = (tex.width as i32, tex.height as i32);
+    if w <= 0 || h <= 0 {
+        return [0, 0, 0, 0];
+    }
+    let fx = (u * w as f64 - 0.5).clamp(0.0, (w - 1) as f64);
+    let fy = ((1.0 - v) * h as f64 - 0.5).clamp(0.0, (h - 1) as f64);
+    let x0 = fx.floor() as i32;
+    let y0 = fy.floor() as i32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f64;
+    let ty = fy - y0 as f64;
+    let p00 = tex.get_pixel(x0 as u32, y0 as u32);
+    let p10 = tex.get_pixel(x1 as u32, y0 as u32);
+    let p01 = tex.get_pixel(x0 as u32, y1 as u32);
+    let p11 = tex.get_pixel(x1 as u32, y1 as u32);
+    let mut acc = [0.0_f64; 4];
+    for c in 0..4 {
+        let v00 = p00[c] as f64 * if c < 3 { p00[3] as f64 / 255.0 } else { 1.0 };
+        let v10 = p10[c] as f64 * if c < 3 { p10[3] as f64 / 255.0 } else { 1.0 };
+        let v01 = p01[c] as f64 * if c < 3 { p01[3] as f64 / 255.0 } else { 1.0 };
+        let v11 = p11[c] as f64 * if c < 3 { p11[3] as f64 / 255.0 } else { 1.0 };
+        acc[c] = v00 * (1.0 - tx) * (1.0 - ty)
+            + v10 * tx * (1.0 - ty)
+            + v01 * (1.0 - tx) * ty
+            + v11 * tx * ty;
+    }
+    let a = acc[3];
+    if a <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+    let inv = 255.0 / a;
+    [
+        (acc[0] * inv).round().clamp(0.0, 255.0) as u8,
+        (acc[1] * inv).round().clamp(0.0, 255.0) as u8,
+        (acc[2] * inv).round().clamp(0.0, 255.0) as u8,
+        a.round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Rasterize mesh triangles into a y-down image using barycentric UV
+/// interpolation. `verts_px` are the vertex positions in that image's pixel
+/// space (0..width, 0..height).
+fn rasterize_mesh(
+    mesh: &MeshData,
+    tex: &RgbaImage,
+    verts_px: &[(f64, f64)],
+    width: u32,
+    height: u32,
+) -> RgbaImage {
+    let mut out = RgbaImage::new(width, height);
+    let fw = width as f64;
+    let fh = height as f64;
+    let n = mesh.vertices.len();
+    use rayon::prelude::*;
+    let row_bytes = width as usize * 4;
+    out.data
+        .par_chunks_mut(row_bytes)
+        .enumerate()
+        .for_each(|(py, row)| {
+            let sy = py as f64 + 0.5;
+            let pyi = py as i64;
+            for tri in &mesh.triangles {
+                let (a, b, c) = (tri[0], tri[1], tri[2]);
+                if a >= n || b >= n || c >= n {
+                    continue;
+                }
+                let (ax, ay) = verts_px[a];
+                let (bx, by) = verts_px[b];
+                let (cx, cy) = verts_px[c];
+                let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+                let miny = ay.min(by).min(cy).floor().max(0.0) as i64;
+                let maxy = ay.max(by).max(cy).ceil().min(fh) as i64;
+                if pyi < miny || pyi >= maxy {
+                    continue;
+                }
+                let minx = ax.min(bx).min(cx).floor().max(0.0) as i64;
+                let maxx = ax.max(bx).max(cx).ceil().min(fw) as i64;
+                for px in minx..maxx {
+                    let sx = px as f64 + 0.5;
+                    let w0 = ((bx - sx) * (cy - sy) - (cx - sx) * (by - sy)) / area;
+                    let w1 = ((cx - sx) * (ay - sy) - (ax - sx) * (cy - sy)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 {
+                        continue;
+                    }
+                    let u = w0 * mesh.uvs[a][0] + w1 * mesh.uvs[b][0] + w2 * mesh.uvs[c][0];
+                    let v = w0 * mesh.uvs[a][1] + w1 * mesh.uvs[b][1] + w2 * mesh.uvs[c][1];
+                    let rgba = sample_tex(tex, u, v);
+                    let o = px as usize * 4;
+                    row[o..o + 4].copy_from_slice(&rgba);
+                }
+            }
+        });
+    out
+}
+
+/// Rebuild one mesh layer at raw-space 1:1 (used by parts/ export).
+fn rebuild_from_mesh(
+    env: &BundleEnv,
+    part: &Part,
+    mesh_ptr: (usize, i64),
+    tex: &RgbaImage,
+) -> Option<RgbaImage> {
+    let mesh = decode_mesh(env, mesh_ptr)?;
+    let n = mesh.vertices.len();
+    if n == 0 || mesh.uvs.len() != n || mesh.triangles.is_empty() {
+        return None;
+    }
+    let max_x = py_trunc(max_coord(mesh.vertices.iter().map(|v| v[0] + part.delta.x))) + 1;
+    let max_y = py_trunc(max_coord(mesh.vertices.iter().map(|v| v[1] + part.delta.y))) + 1;
+    if max_x <= 0 || max_y <= 0 {
+        return None;
+    }
+    let (width, height) = (max_x as u32, max_y as u32);
+    let h = height as f64;
+    // mesh coordinates are y-up, images are y-down
+    let verts_px: Vec<(f64, f64)> = mesh
+        .vertices
+        .iter()
+        .map(|v| (v[0] + part.delta.x, h - (v[1] + part.delta.y)))
+        .collect();
+    Some(rasterize_mesh(&mesh, tex, &verts_px, width, height))
 }
 
 #[inline]
@@ -166,7 +243,7 @@ fn max_coord<I: Iterator<Item = f64>>(it: I) -> f64 {
 
 /// Pad the rebuilt mesh image to the sprite's declared size (bottom-anchored)
 /// when it is smaller and its aspect matches the layer rect.
-pub fn pad_to_raw(part: &Part, img: Rc<RgbaImage>) -> Rc<RgbaImage> {
+pub fn pad_to_raw(part: &Part, img: Arc<RgbaImage>) -> Arc<RgbaImage> {
     let tw = (py_round(part.raw_size.x) as i32).max(1);
     let th = (py_round(part.raw_size.y) as i32).max(1);
     if img.width as i32 >= tw && img.height as i32 >= th {
@@ -184,35 +261,149 @@ pub fn pad_to_raw(part: &Part, img: Rc<RgbaImage>) -> Rc<RgbaImage> {
     let ch = th.max(img.height as i32) as u32;
     let mut canvas = RgbaImage::new(cw, ch);
     canvas.blend(&img, 0, ch as i64 - img.height as i64);
-    Rc::new(canvas)
+    Arc::new(canvas)
 }
 
-/// Display size of a mesh layer: mesh images live in the mesh's own pixel space
-/// (which can exceed the declared raw size), so scale them by `rect / raw`.
-fn mesh_layer_size(part: &Part, img_w: u32, img_h: u32, scale: f64) -> (i32, i32) {
+/// raw-space -> layout-space affine `(ox, oy, kx, ky)` for a mesh layer:
+/// `x = ox + vx * kx`, `y = oy + vy * ky`, with `kx = rectW / rawW` and the
+/// `delta_offset` shift. A placeholder raw size, an aspect mismatch between raw
+/// and the layer rect, or an exploded mapping falls back to fitting the mesh
+/// AABB into the layer rect. The last flag tells whether vertices are already
+/// in raw pixel space (delta applied) or only usable as relative coordinates.
+fn mesh_affine(part: &Part, mesh: &MeshData) -> (f64, f64, f64, f64, bool) {
+    let o = part.transform.origin();
+    let s = part.transform.size();
     let (rw, rh) = (part.raw_size.x, part.raw_size.y);
-    if rw <= 0.0 || rh <= 0.0 || part.size.x <= 0.0 || part.size.y <= 0.0 {
-        return layer_size(part, scale);
+    let aspect_ok = s.x > 0.0
+        && s.y > 0.0
+        && rw > 0.0
+        && rh > 0.0
+        && ((rw / rh) / (s.x / s.y) - 1.0).abs() <= ASPECT_TOLERANCE;
+    if !part.raw_usable() || !aspect_ok {
+        let (ox, oy, kx, ky) = aabb_fit(mesh, o, s);
+        return (ox, oy, kx, ky, false);
     }
-    let rect_aspect = part.size.x / part.size.y;
-    let raw_aspect = rw / rh;
-    if (raw_aspect / rect_aspect - 1.0).abs() > ASPECT_TOLERANCE {
-        // Untrustworthy declared size (the i404 class): keep the old behaviour.
-        return layer_size(part, scale);
+    let kx = s.x / rw;
+    let ky = s.y / rh;
+    let ox = o.x + part.delta.x * kx;
+    let oy = o.y + part.delta.y * ky;
+    let limit = (s.x.abs().max(s.y.abs()) * 4.0).max(4096.0);
+    let exploded = mesh.vertices.iter().any(|v| {
+        let x = ox + v[0] * kx;
+        let y = oy + v[1] * ky;
+        (x - o.x).abs() > limit || (y - o.y).abs() > limit
+    });
+    if exploded {
+        let (ox, oy, kx, ky) = aabb_fit(mesh, o, s);
+        return (ox, oy, kx, ky, false);
     }
-    let kx = part.size.x / rw;
-    let ky = part.size.y / rh;
-    let mut dw = (img_w as f64 * kx * scale).round().max(1.0) as i32;
-    let mut dh = (img_h as f64 * ky * scale).round().max(1.0) as i32;
-    let tw = py_round(rw).max(1.0) as i64;
-    let th = py_round(rh).max(1.0) as i64;
-    if img_w as i64 == tw && (dw as i64 - tw).abs() <= CANVAS_SNAP as i64 {
-        dw = tw as i32;
+    (ox, oy, kx, ky, true)
+}
+
+fn aabb_fit(mesh: &MeshData, o: V2, s: V2) -> (f64, f64, f64, f64) {
+    let (mut x0, mut y0, mut x1, mut y1) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for v in &mesh.vertices {
+        x0 = x0.min(v[0]);
+        y0 = y0.min(v[1]);
+        x1 = x1.max(v[0]);
+        y1 = y1.max(v[1]);
     }
-    if img_h as i64 == th && (dh as i64 - th).abs() <= CANVAS_SNAP as i64 {
-        dh = th as i32;
+    if x1 > x0 && y1 > y0 && s.x > 0.0 && s.y > 0.0 {
+        let kx = s.x / (x1 - x0);
+        let ky = s.y / (y1 - y0);
+        (o.x - x0 * kx, o.y - y0 * ky, kx, ky)
+    } else {
+        (o.x, o.y, 1.0, 1.0)
     }
-    (dw, dh)
+}
+
+/// Render a mesh layer: vertices are mapped from raw space through the layer
+/// rect, triangles are rasterized at raw pixel density, then the layer image
+/// is Lanczos-resized onto its output rect. Returns the layer image and its
+/// top-left position in the output canvas.
+fn render_mesh_layer(
+    part: &Part,
+    mesh: &MeshData,
+    tex: &RgbaImage,
+    fr: &LayerFrames,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Option<(RgbaImage, i64, i64)> {
+    let n = mesh.vertices.len();
+    if n == 0 || mesh.uvs.len() != n || mesh.triangles.is_empty() || tex.is_empty() {
+        return None;
+    }
+    let (ox, oy, kx, ky, raw_src) = mesh_affine(part, mesh);
+    let o = part.transform.origin();
+    // Source coordinates are raw pixels (delta applied) or mesh-local units;
+    // the layout mapping below is `o + u * k` in the raw case and
+    // `ox + v * k` in the AABB-fit case.
+    let (ax, ay) = if raw_src { (o.x, o.y) } else { (ox, oy) };
+    let fx = fr.fl.scale * fr.kx;
+    let fy = fr.fl.scale * fr.ky;
+    let fh = fr.f.h as f64;
+    let mut src: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let (mut su0, mut sv0, mut su1, mut sv1) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for v in &mesh.vertices {
+        let (u, w) = if raw_src {
+            (v[0] + part.delta.x, v[1] + part.delta.y)
+        } else {
+            (v[0], v[1])
+        };
+        src.push((u, w));
+        su0 = su0.min(u);
+        sv0 = sv0.min(w);
+        su1 = su1.max(u);
+        sv1 = sv1.max(w);
+    }
+    if !(su1 > su0 && sv1 > sv0) {
+        return None;
+    }
+    // Source image at raw pixel density (1 unit = 1 raw pixel), aligned to the
+    // integer grid so the output rect derives from the same bounds.
+    let sx0 = su0.floor();
+    let sy0 = sv0.floor();
+    let sw = (su1.ceil() - sx0).max(1.0) as u32;
+    let sh = (sv1.ceil() - sy0).max(1.0) as u32;
+    if sw > 16384 || sh > 16384 {
+        return None;
+    }
+    let out_x = |u: f64| (ax + u * kx - fr.fl.origin.x) * fx;
+    let out_y = |w: f64| fh - (ay + w * ky - fr.fl.origin.y) * fy;
+    let left = out_x(sx0).round() as i64;
+    let right = out_x(sx0 + sw as f64).round() as i64;
+    let top = out_y(sy0 + sh as f64).round() as i64;
+    let bottom = out_y(sy0).round() as i64;
+    let w = (right - left).max(1);
+    let h = (bottom - top).max(1);
+    if w > 32768 || h > 32768 {
+        return None;
+    }
+    if right.min(canvas_w as i64) <= left.max(0) || bottom.min(canvas_h as i64) <= top.max(0) {
+        return Some((RgbaImage::new(0, 0), 0, 0));
+    }
+    let shf = sh as f64;
+    let verts_px: Vec<(f64, f64)> = src
+        .iter()
+        .map(|&(u, w)| (u - sx0, shf - (w - sy0)))
+        .collect();
+    let layer = rasterize_mesh(mesh, tex, &verts_px, sw, sh);
+    let layer = if layer.width == w as u32 && layer.height == h as u32 {
+        layer
+    } else {
+        layer.resize_lanczos(w as u32, h as u32)
+    };
+    Some((layer, left, top))
 }
 
 /// Frames used to place one layer.
@@ -232,28 +423,35 @@ fn layer_frames(analysis: &Analysis, native: bool) -> LayerFrames {
     LayerFrames { f, fl, kx, ky, native }
 }
 
-/// Draw one layer onto `canvas`. Returns false when the layer has no usable image.
-/// Native mode maps the layout rect to the output frame with edge rounding, so
-/// every layer (and the face patch) lands on the same pixel grid.
-fn draw_part(
-    canvas: &mut RgbaImage,
+/// Per-layer inputs resolved sequentially (texture / mesh caches live in `ImageStore`).
+enum PartInput {
+    Mesh { mesh: MeshData, tex: Arc<RgbaImage> },
+    Sprite { img: Arc<RgbaImage> },
+}
+
+fn prepare_part(
     env: &BundleEnv,
     analysis: &Analysis,
     idx: usize,
     store: &mut ImageStore,
-    fr: &LayerFrames,
-) -> bool {
+) -> Option<PartInput> {
     let part = &analysis.parts[idx];
-    let Some((img, from_mesh)) = rebuild_part_info(env, analysis, idx, store) else {
-        return false;
-    };
-    let img = pad_to_raw(part, img);
-    // Layer rect in the layout frame (UI units 1:1).
-    let (ldw, ldh) = if from_mesh {
-        mesh_layer_size(part, img.width, img.height, fr.fl.scale)
-    } else {
-        layer_size(part, fr.fl.scale)
-    };
+    if part.mesh.is_some() {
+        if let Some(tex) = part_texture_ptr(env, part).and_then(|p| get_texture(env, p, store)) {
+            if let Some(mesh) = mesh_of(env, part, idx, store) {
+                return Some(PartInput::Mesh { mesh, tex });
+            }
+        }
+    }
+    let (img, _) = rebuild_part_info(env, analysis, idx, store)?;
+    Some(PartInput::Sprite {
+        img: pad_to_raw(part, img),
+    })
+}
+
+/// Stretch a sprite image onto the layer rect (output frame coordinates).
+fn stretch_part(part: &Part, img: Arc<RgbaImage>, fr: &LayerFrames) -> (Arc<RgbaImage>, i64, i64) {
+    let (ldw, ldh) = layer_size(part, fr.fl.scale);
     let lx = py_round_i((part.paste.x - fr.fl.origin.x) * fr.fl.scale);
     let ly = py_round_i((part.paste.y - fr.fl.origin.y) * fr.fl.scale); // y-up, bottom edge
     let (x, y_top, dw, dh) = if fr.native {
@@ -267,13 +465,93 @@ fn draw_part(
     } else {
         (lx, fr.f.h as i64 - ly - ldh as i64, ldw, ldh)
     };
-    let img: Rc<RgbaImage> = if img.width != dw as u32 || img.height != dh as u32 {
-        Rc::new(img.resize_lanczos(dw as u32, dh as u32))
+    let img: Arc<RgbaImage> = if img.width != dw as u32 || img.height != dh as u32 {
+        Arc::new(img.resize_lanczos(dw as u32, dh as u32))
     } else {
         img
     };
-    canvas.blend(&img, x, y_top);
-    true
+    (img, x, y_top)
+}
+
+/// Render one layer (pure; safe to run in parallel). Returns the layer image
+/// and its top-left position in the output canvas.
+fn render_part(
+    part: &Part,
+    input: &PartInput,
+    fr: &LayerFrames,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Option<(Arc<RgbaImage>, i64, i64)> {
+    match input {
+        PartInput::Mesh { mesh, tex } => {
+            if let Some((img, x, y)) = render_mesh_layer(part, mesh, tex, fr, canvas_w, canvas_h) {
+                return Some((Arc::new(img), x, y));
+            }
+            let img = pad_to_raw(part, tex.clone());
+            Some(stretch_part(part, img, fr))
+        }
+        PartInput::Sprite { img } => Some(stretch_part(part, img.clone(), fr)),
+    }
+}
+
+/// Render every layer (in parallel), returning them in hierarchy order.
+fn render_layers(
+    env: &BundleEnv,
+    analysis: &Analysis,
+    fr: &LayerFrames,
+    store: &mut ImageStore,
+) -> Vec<Option<(Arc<RgbaImage>, i64, i64)>> {
+    use rayon::prelude::*;
+    // Decode all missing part textures in parallel; the byte reads stay sequential.
+    let mut jobs = Vec::new();
+    for part in &analysis.parts {
+        if let Some(ptr) = part_texture_ptr(env, part) {
+            if store.textures.contains_key(&ptr) {
+                continue;
+            }
+            match env.texture_data(ptr.0, ptr.1) {
+                Ok(obj) => {
+                    let lsf = &env.sfs[ptr.0];
+                    let ver = (lsf.unity_version.major, lsf.unity_version.minor);
+                    jobs.push((ptr, obj, ver));
+                }
+                Err(_) => {
+                    store.textures.insert(ptr, None);
+                }
+            }
+        }
+    }
+    let decoded: Vec<((usize, i64), Option<Arc<RgbaImage>>)> = jobs
+        .into_par_iter()
+        .map(|(ptr, obj, ver)| {
+            let img = crate::texture::decode_texture(
+                &obj.data,
+                obj.width,
+                obj.height,
+                obj.format,
+                ver,
+            )
+            .ok()
+            .map(Arc::new);
+            (ptr, img)
+        })
+        .collect();
+    for (ptr, img) in decoded {
+        store.textures.insert(ptr, img);
+    }
+    let inputs: Vec<Option<PartInput>> = (0..analysis.parts.len())
+        .map(|idx| prepare_part(env, analysis, idx, store))
+        .collect();
+    let (cw, ch) = (fr.f.w.max(1) as u32, fr.f.h.max(1) as u32);
+    inputs
+        .par_iter()
+        .enumerate()
+        .map(|(idx, input)| {
+            input
+                .as_ref()
+                .and_then(|inp| render_part(&analysis.parts[idx], inp, fr, cw, ch))
+        })
+        .collect()
 }
 
 /// Blend the expression patch at its slot, resized to the slot rectangle.
@@ -305,10 +583,12 @@ pub fn compose_base(
     store: &mut ImageStore,
 ) -> Option<RgbaImage> {
     let fr = layer_frames(analysis, native);
+    let layers = render_layers(env, analysis, &fr, store);
     let mut canvas = RgbaImage::filled(fr.f.w as u32, fr.f.h as u32, [255, 255, 255, 0]);
     let mut used = 0usize;
-    for idx in 0..analysis.parts.len() {
-        if draw_part(&mut canvas, env, analysis, idx, store, &fr) {
+    for layer in layers {
+        if let Some((img, x, y)) = layer {
+            canvas.blend(img.as_ref(), x, y);
             used += 1;
         }
     }
@@ -331,15 +611,17 @@ fn compose_with_face(
     store: &mut ImageStore,
 ) -> Option<RgbaImage> {
     let fr = layer_frames(analysis, native);
+    let layers = render_layers(env, analysis, &fr, store);
     let mut canvas = RgbaImage::filled(fr.f.w as u32, fr.f.h as u32, [255, 255, 255, 0]);
     let n = analysis.parts.len();
     let face_at = analysis.face_order.min(n);
     let mut used = 0usize;
-    for idx in 0..n {
+    for (idx, layer) in layers.into_iter().enumerate() {
         if idx == face_at {
             blend_face_patch(&mut canvas, analysis, face_img, offset, native);
         }
-        if draw_part(&mut canvas, env, analysis, idx, store, &fr) {
+        if let Some((img, x, y)) = layer {
+            canvas.blend(img.as_ref(), x, y);
             used += 1;
         }
     }
@@ -567,4 +849,81 @@ pub fn export_painting(
     }
 
     Ok(ExportResult { saved, skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{make_part, root_transform, RectSpec};
+
+    fn quad(w: f64, h: f64) -> MeshData {
+        MeshData {
+            vertices: vec![[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, 0.0], [0.0, h, 0.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        }
+    }
+
+    fn mesh_part(raw: (f64, f64), rect: (f64, f64), delta: (f64, f64)) -> Part {
+        let root = root_transform();
+        let mut p = make_part(
+            "layer",
+            "layer",
+            RectSpec::new((0.0, 0.0), rect),
+            root,
+            Some(raw),
+        );
+        p.delta = V2::new(delta.0, delta.1);
+        p
+    }
+
+    #[test]
+    fn mesh_affine_scales_by_raw() {
+        let p = mesh_part((200.0, 100.0), (100.0, 50.0), (0.0, 0.0));
+        let (ox, oy, kx, ky, raw_src) = mesh_affine(&p, &quad(200.0, 100.0));
+        assert!(raw_src);
+        assert_eq!((ox, oy), (0.0, 0.0));
+        assert_eq!((kx, ky), (0.5, 0.5));
+    }
+
+    #[test]
+    fn mesh_affine_applies_delta() {
+        let p = mesh_part((200.0, 100.0), (100.0, 50.0), (10.0, -4.0));
+        let (ox, oy, kx, ky, raw_src) = mesh_affine(&p, &quad(200.0, 100.0));
+        assert!(raw_src);
+        assert_eq!((kx, ky), (0.5, 0.5));
+        assert_eq!((ox, oy), (5.0, -2.0));
+    }
+
+    #[test]
+    fn mesh_affine_falls_back_on_placeholder_raw() {
+        // (4,4) placeholder raw: fit the mesh AABB into the layer rect instead
+        let p = mesh_part((4.0, 4.0), (200.0, 100.0), (0.0, 0.0));
+        let (ox, oy, kx, ky, raw_src) = mesh_affine(&p, &quad(200.0, 100.0));
+        assert!(!raw_src);
+        assert_eq!((ox, oy), (0.0, 0.0));
+        assert_eq!((kx, ky), (1.0, 1.0));
+    }
+
+    #[test]
+    fn mesh_affine_falls_back_on_aspect_mismatch() {
+        let p = mesh_part((200.0, 200.0), (200.0, 100.0), (0.0, 0.0));
+        let (_, _, _, _, raw_src) = mesh_affine(&p, &quad(200.0, 200.0));
+        assert!(!raw_src);
+    }
+
+    #[test]
+    fn rasterize_covers_quad() {
+        let mesh = quad(8.0, 8.0);
+        let tex = RgbaImage::filled(4, 4, [255, 0, 0, 255]);
+        let verts: Vec<(f64, f64)> = mesh
+            .vertices
+            .iter()
+            .map(|v| (v[0], 8.0 - v[1]))
+            .collect();
+        let img = rasterize_mesh(&mesh, &tex, &verts, 8, 8);
+        for (x, y) in [(0, 0), (7, 0), (0, 7), (7, 7), (4, 4)] {
+            assert_eq!(img.get_pixel(x, y), [255, 0, 0, 255]);
+        }
+    }
 }

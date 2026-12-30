@@ -1,4 +1,4 @@
-/* 碧蓝航线立绘导出器 v2.0.0 — 前端逻辑（纯 JS，无构建步骤）
+/* 碧蓝航线立绘导出器 v2.0.1 — 前端逻辑（纯 JS，无构建步骤）
  * 行为与原版 PySide6 main.py 一一对应，数据/计算全部在 Rust 后端完成。
  */
 'use strict';
@@ -19,7 +19,7 @@ async function listenEvent(name, cb) {
 }
 
 const APP_NAME = '碧蓝航线立绘导出器';
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const STATUS_QUEUED = '排队中';
 const STATUS_DONE = '已完成';
 const STATUS_FAIL = '失败';
@@ -865,7 +865,7 @@ async function chooseOut() {
 // ---------------------------------------------------------------- preview
 function schedulePreview() {
   if (S.previewTimer) clearTimeout(S.previewTimer);
-  S.previewTimer = setTimeout(() => { S.previewTimer = null; startPreview(); }, 180);
+  S.previewTimer = setTimeout(() => { S.previewTimer = null; startPreview(); }, 100);
 }
 
 async function startPreview() {

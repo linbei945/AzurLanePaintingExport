@@ -1,7 +1,7 @@
 //! Test helpers shared by unit tests (builds synthetic analyses).
 
 use crate::geometry::{Analysis, ExtTransform, FaceSlot, Part, TransformData, V2};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// RectTransform description used by the tests.
 #[derive(Clone, Debug)]
@@ -29,7 +29,7 @@ impl RectSpec {
 }
 
 /// Root canvas transform (1920x1080).
-pub fn root_transform() -> Rc<ExtTransform> {
+pub fn root_transform() -> Arc<ExtTransform> {
     let data = TransformData {
         is_rect: true,
         go_name: "root".into(),
@@ -74,7 +74,7 @@ pub fn make_part(
     go_name: &str,
     name: &str,
     spec: RectSpec,
-    parent: Rc<ExtTransform>,
+    parent: Arc<ExtTransform>,
     raw_size: Option<(f64, f64)>,
 ) -> Part {
     let data = TransformData {
