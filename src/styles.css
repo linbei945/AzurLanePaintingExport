@@ -301,7 +301,7 @@ input, button { font: inherit; color: inherit; }
 .brow { height: 24px; flex: none; display: flex; align-items: center; gap: 4px; }
 .brow .btn.compact { margin: 0; }
 #lblCount { margin-left: auto; height: 24px; display: flex; align-items: center; white-space: nowrap;
-  background: #f5f6f8; padding: 0 1px; }
+  background: #f5f6f8; padding: 0 1px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* table */
 .table {

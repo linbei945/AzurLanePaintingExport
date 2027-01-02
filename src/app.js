@@ -1,4 +1,4 @@
-/* 碧蓝航线立绘导出器 v2.0.1 — 前端逻辑（纯 JS，无构建步骤）
+/* 碧蓝航线立绘导出器 v2.0.2 — 前端逻辑（纯 JS，无构建步骤）
  * 行为与原版 PySide6 main.py 一一对应，数据/计算全部在 Rust 后端完成。
  */
 'use strict';
@@ -19,7 +19,7 @@ async function listenEvent(name, cb) {
 }
 
 const APP_NAME = '碧蓝航线立绘导出器';
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 const STATUS_QUEUED = '排队中';
 const STATUS_DONE = '已完成';
 const STATUS_FAIL = '失败';
@@ -542,10 +542,33 @@ function toggleRowChecked(name, on) {
   if (S.onlyChecked) setTimeout(applyFilter, 0);
 }
 
+// 列表筛选是否收窄了导出范围：搜索框 / 下拉筛选（cbFilter）/ 隐藏和谐版任一生效即为“筛选生效”。
+// 注意：“只看已勾选”仅影响显示，不参与收窄。
+function filterScopeActive() {
+  return !!$('edSearch').value.trim()
+    || (!!cbFilter && cbFilter.index !== 0)
+    || !S.showHx;
+}
+function filterScopeDesc() {
+  const parts = [];
+  if ($('edSearch').value.trim()) parts.push('搜索');
+  if (cbFilter && cbFilter.index !== 0) parts.push(`下拉筛选「${cbFilter.items[cbFilter.index]}」`);
+  if (!S.showHx) parts.push('隐藏和谐版');
+  return parts.join(' + ') || '筛选';
+}
+
 function updateCount() {
   const total = S.checked.size;
   $('btnOnlyChecked').title = `只看已经勾选的立绘（${total} 个），再点一次恢复全部`;
-  $('lblCount').textContent = `已选 ${total}/${S.names.length} 项`;
+  if (filterScopeActive()) {
+    // 筛选生效：同时显示筛选范围内已选与全局已选，避免误以为范围外勾选已被清掉
+    const list = visibleNames(true);
+    const sel = list.filter((n) => S.checked.has(n)).length;
+    $('lblCount').textContent = `列表已选 ${sel}/${list.length} 项 · 全局已选 ${total}/${S.names.length} 项`;
+  } else {
+    $('lblCount').textContent = `已选 ${total}/${S.names.length} 项`;
+  }
+  $('lblCount').title = $('lblCount').textContent;
 }
 
 function visibleNames(ignoreOnlyChecked = false) {
@@ -977,16 +1000,39 @@ async function startExport() {
   if (S.running) return;
   if (!S.root) { await msgBox('warn', '提示', '请先选择 AssetBundles 根目录'); return; }
   if (!S.outDir) { await msgBox('warn', '提示', '请先选择导出目录'); return; }
-  let names = S.names.filter((n) => S.checked.has(n));
-  if (!names.length) {
-    const cur = S.selectedName;
-    if (!cur) {
+  // 导出范围：搜索 / 下拉筛选 / 隐藏和谐版任一生效时，仅导出当前筛选列表内的角色
+  // （列表内已勾选优先；列表内没勾选则回退到筛选列表内的选中角色）；
+  // 全部未筛选时导出全部已勾选角色（没勾选则导出选中角色）
+  let names;
+  if (filterScopeActive()) {
+    const list = visibleNames(true);
+    const listSet = new Set(list);
+    const checkedInList = list.filter((n) => S.checked.has(n));
+    const hiddenChecked = S.names.filter((n) => S.checked.has(n) && !listSet.has(n)).length;
+    const desc = filterScopeDesc();
+    if (checkedInList.length) {
+      names = checkedInList;
+      logLine(`${desc}：仅导出当前列表内 ${names.length} 个已勾选角色（列表外已选 ${hiddenChecked} 个不导出）`);
+    } else if (S.selectedName && listSet.has(S.selectedName)) {
+      names = [S.selectedName];
+      logLine(`${desc}：列表内无勾选，仅导出当前选中角色 ${S.selectedName}（列表外已选 ${hiddenChecked} 个不导出）`);
+    } else {
       await msgBox('info', '提示',
-        '请先勾选要导出的立绘，或在左侧列表里选中一个立绘（选中即可直接导出它）。');
+        `当前筛选列表内没有勾选角色（列表外已选 ${hiddenChecked} 个不会导出），请先在当前列表勾选，或清空搜索/筛选后再导出。`);
       return;
     }
-    names = [cur];
-    logLine(`未勾选任何立绘，直接导出当前选中的：${cur}`);
+  } else {
+    names = S.names.filter((n) => S.checked.has(n));
+    if (!names.length) {
+      const cur = S.selectedName;
+      if (!cur) {
+        await msgBox('info', '提示',
+          '请先勾选要导出的立绘，或在左侧列表里选中一个立绘（选中即可直接导出它）。');
+        return;
+      }
+      names = [cur];
+      logLine(`未勾选任何立绘，直接导出当前选中的：${cur}`);
+    }
   }
 
   S.running = true;

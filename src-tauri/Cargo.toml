@@ -1,6 +1,6 @@
 [package]
 name = "alpe"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 description = "碧蓝航线立绘导出器"
 license = "MIT"
